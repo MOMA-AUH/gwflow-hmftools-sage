@@ -1,13 +1,16 @@
 import json
 import shlex
+from collections.abc import Mapping
 from importlib.resources import files
 from pathlib import Path
 
 from gwflow import Task, task_template
+from gwflow_genomics import BamSample
 
-from .inputs import TextInput
-from .parameters import CountParameters
-from .resources import Resources
+from .inputs import SageReference
+from .resources import job_budget
+
+_PREFIX = "/opt/conda/envs/runtime"
 
 
 def _image(path):
@@ -23,38 +26,51 @@ def _image(path):
 
 
 @task_template
-def count_lines(
-    *,
-    text: TextInput,
-    parameters: CountParameters,
-    resources: Resources = Resources(),
-    image: str | Path | None = None,
-) -> Task:
-    """Retain the number of UTF-8 lines meeting the requested length."""
-    if not isinstance(text, TextInput) or not isinstance(parameters, CountParameters):
-        raise TypeError("Expected TextInput and CountParameters")
-    if not isinstance(resources, Resources):
-        raise TypeError("Expected Resources")
-    task = Task(inputs=[text.path])
-    target = task.target(
-        "count",
-        inputs=[text.path],
-        stage_as={"input.txt": text.path},
-        outputs=["count.txt"],
-        cores=1,
-        memory=resources.memory,
-        walltime=resources.walltime,
-        image=_image(image),
-    )
-    # Include the computation and its effective arguments in the tracked command.
-    program = (
-        "import sys\n"
-        "minimum = int(sys.argv[1])\n"
-        "with open('input.txt', encoding='utf-8') as lines:\n"
-        "    print(sum(len(line.rstrip('\\n')) >= minimum for line in lines))"
-    )
-    command = ["micromamba", "run", "-p", "/opt/conda/envs/runtime",
-               "python", "-Ic", program, str(parameters.minimum_length)]
-    target << shlex.join(command) + " > count.txt"
-    task.retain("count", source=target.output("count.txt"), path="count.txt")
+def sage(*, tumor: BamSample, normal: BamSample, reference: SageReference,
+         mode: str, resources: Mapping, image: str | Path | None = None) -> Task:
+    """Call paired Illumina variants in somatic or panel-restricted germline mode."""
+    if not isinstance(tumor, BamSample) or not isinstance(normal, BamSample):
+        raise TypeError("tumor and normal must be BamSample instances")
+    if not isinstance(reference, SageReference):
+        raise TypeError("reference must be a SageReference")
+    if mode not in ("somatic", "germline"):
+        raise ValueError("mode must be somatic or germline")
+    if tumor.sample_name == normal.sample_name:
+        raise ValueError("Sample names must be distinct")
+    if len(tumor.sample_name + f".sage.{mode}.vcf.gz.tbi") > 255:
+        raise ValueError("SAGE output name exceeds 255 bytes")
+    options, heap = job_budget(resources)
+    germline = mode == "germline"
+    case, control = (normal, tumor) if germline else (tumor, normal)
+    first, second = ("normal", "tumor") if germline else ("tumor", "normal")
+    hotspots = "hotspots.vcf.gz" if str(reference.hotspots).endswith(".gz") else "hotspots.vcf"
+    staged = {
+        "tumor.bam": tumor.bam, "tumor.bam.bai": tumor.bai,
+        "normal.bam": normal.bam, "normal.bam.bai": normal.bai,
+        "reference.fa": reference.fasta, "reference.fa.fai": reference.fai,
+        "reference.dict": reference.sequence_dict, "panel.bed": reference.panel,
+        "confidence.bed": reference.high_confidence, hotspots: reference.hotspots,
+    }
+    vcf = f"{tumor.sample_name}.sage.{mode}.vcf.gz"
+    outputs = {"vcf": vcf, "tbi": vcf + ".tbi"}
+    task = Task(inputs=list(staged.values()))
+    target = task.target("process", inputs=task.inputs, stage_as=staged,
+                         outputs=list(outputs.values()), image=_image(image), **options)
+    run = ["micromamba", "run", "-p", _PREFIX]
+    checks = files(__package__).joinpath("preflight.py").read_text()
+    preflight = shlex.join([*run, "python", "-Ic", checks, tumor.sample_name, normal.sample_name])
+    # REDUX 0.1.0 provides neither recalibration nor microsatellite jitter tables.
+    command = shlex.join([
+        *run, "sage", f"-Xmx{heap}m", "-tumor", case.sample_name, "-tumor_bam", first + ".bam",
+        "-reference", control.sample_name, "-reference_bam", second + ".bam",
+        "-ref_sample_count", "0" if germline else "1",
+        *(["-germline", "-panel_only"] if germline else []),
+        "-ref_genome", "reference.fa", "-ref_genome_version", "38",
+        "-hotspots", hotspots, "-panel_bed", "panel.bed", "-high_confidence_bed", "confidence.bed",
+        "-sequencing_type", "ILLUMINA", "-skip_bqr", "-skip_msi_jitter",
+        "-threads", str(options["cores"]), "-output_vcf", "./" + vcf,
+    ])
+    target << f"{preflight} && {command}"
+    for key, filename in outputs.items():
+        task.retain(key, source=target.output(filename), path=filename)
     return task

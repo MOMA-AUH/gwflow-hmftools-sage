@@ -1,46 +1,37 @@
 import shlex
-import subprocess
-import sys
-import tempfile
 import unittest
-from pathlib import Path
 
-from gwflow_hmftools_sage import CountParameters, Resources, TextInput, count_lines
+from gwflow_hmftools_sage import BamSample, SageReference, sage
 
-
-def build(minimum=1, **options):
-    return count_lines(text=TextInput("a file.txt"), parameters=CountParameters(minimum),
-                       **({"image": "/local/example.sif"} | options))
+REF = SageReference("ref.fa", "ref.fai", "ref.dict", "panel.bed", "high.bed", "hot.vcf")
+BUDGET = dict(cores=2, memory="4g", walltime="00:20:00")
 
 
-class CountTests(unittest.TestCase):
-    def test_validate_before_submission(self):
-        for value in (True, -1, 0.1, "2"):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                build(value)
-        with self.assertRaises(ValueError):
-            build(image="relative.sif")
-        with self.assertRaises(ValueError):
-            TextInput("")
+def build(mode="somatic", **changes):
+    args = dict(tumor=BamSample("T", "a.bam", "a.idx"), normal=BamSample("N", "b.bam", "b.idx"),
+                reference=REF, resources=BUDGET, image="/test.sif")
+    return sage(mode=mode, **(args | changes))
 
-    def test_staged_input_and_result(self):
-        task = build()
-        target = task.targets["count"]
-        self.assertEqual(str(target.image), "/local/example.sif")
-        self.assertEqual(set(target.stage_as), {"input.txt"})
-        self.assertEqual(set(task.retained), {"count"})
-        with tempfile.TemporaryDirectory() as work:
-            Path(work, "input.txt").write_text("a\r\n\r\ncafé", encoding="utf-8")
-            for minimum, expected in ((0, 3), (1, 2), (2, 1), (5, 0)):
-                spec = build(minimum).targets["count"].spec
-                launch = "micromamba run -p /opt/conda/envs/runtime python "
-                self.assertTrue(spec.startswith(launch), spec)
-                args = spec.removeprefix(launch)
-                # Exercise the same arguments outside Apptainer for the offline test.
-                subprocess.run(["bash", "-ec", f"{shlex.quote(sys.executable)} {args}"], cwd=work, check=True)
-                self.assertEqual(Path(work, "count.txt").read_text(), f"{expected}\n")
 
-    def test_only_analysis_changes_the_command(self):
-        spec = build().targets["count"].spec
-        self.assertNotEqual(spec, build(2).targets["count"].spec)
-        self.assertEqual(spec, build(resources=Resources(memory="2g")).targets["count"].spec)
+class SageTests(unittest.TestCase):
+    def test_paired_calls(self):
+        for mode, first, second, count in (("somatic", "T", "N", "1"), ("germline", "N", "T", "0")):
+            task = build(mode)
+            target = task.targets["process"]
+            self.assertCountEqual(target.inputs, ["a.bam", "b.bam", "a.idx", "b.idx", "ref.fa",
+                                                   "ref.fai", "ref.dict", "panel.bed", "high.bed", "hot.vcf"])
+            cmd = shlex.split(target.spec)
+            self.assertEqual(cmd[cmd.index("-tumor")+1], first)
+            self.assertEqual(cmd[cmd.index("-reference")+1], second)
+            self.assertEqual(cmd[cmd.index("-ref_sample_count")+1], count)
+            self.assertEqual("-panel_only" in cmd, mode == "germline")
+            self.assertEqual("-germline" in cmd, mode == "germline")
+            self.assertEqual(set(task.retained), {"vcf", "tbi"})
+            self.assertCountEqual(target.outputs, [f"T.sage.{mode}.vcf.gz{s}" for s in ("", ".tbi")])
+
+    def test_invalid_pair_and_mode(self):
+        for args in (dict(mode="other"), dict(normal=BamSample("T", "c", "i")),
+                     dict(tumor=None), dict(reference=None), dict(image="relative"),
+                     dict(tumor=BamSample("X"*250, "a", "i"))):
+            with self.subTest(args=args), self.assertRaises((ValueError, TypeError)):
+                build(**args)

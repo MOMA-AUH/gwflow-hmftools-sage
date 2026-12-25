@@ -1,6 +1,8 @@
-from .inputs import TextInput
-from .parameters import CountParameters
-from .resources import Resources
-from .task import count_lines
+"""One SAGE Task per matched tumor and normal pair."""
 
-__all__ = ["TextInput", "CountParameters", "Resources", "count_lines"]
+from gwflow_genomics import BamSample
+
+from .inputs import SageReference
+from .task import sage
+
+__all__ = ["BamSample", "SageReference", "sage"]

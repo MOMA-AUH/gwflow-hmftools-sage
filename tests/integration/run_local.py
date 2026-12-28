@@ -66,11 +66,18 @@ def exercise(work):
     changed = run()
     assert first["germline"] == changed["germline"]
     assert first["somatic"] != changed["somatic"]
-    return {"initial_attempts": first, "changed_attempts": changed}
+    # Both modes depend on each sample's calibration.
+    table = work / "calibration/Case-T.redux.jitter_params.tsv"
+    rows = table.read_text().splitlines()
+    table.write_text("\n".join([rows[0], *reversed(rows[1:])]) + "\n")
+    recalibrated = run()
+    assert all(changed[mode] != recalibrated[mode] for mode in MODES)
+    return {"initial_attempts": first, "changed_attempts": changed, "recalibrated": recalibrated}
 
 
 def setup(work, image):
     container(work, image, "python", "-Ic", (ROOT / "example/prepare.py").read_text())
+    shutil.copytree(ROOT / "example/calibration", work / "calibration")
     for name in ("workflow.py", "profile.toml"):
         shutil.copy(ROOT / "example" / name, work)
     package = files("gwflow_hmftools_sage")

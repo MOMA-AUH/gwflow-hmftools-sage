@@ -1,5 +1,7 @@
 # gwflow-hmftools-sage
 
+Supply tumor_redux and normal_redux together to use paired bqr, jitter_params, and ms_table outputs during variant calling.
+
 Run SAGE 5.0.2 on paired, coordinate-sorted, indexed Illumina BAMs.
 Use GRCh38, a matching FASTA, FAI, and dictionary, a panel BED, a
 high-confidence BED, and the hotspot VCF for the selected mode. Each
@@ -10,8 +12,8 @@ tumor and normal to both. In germline mode the task reverses the roles for
 SAGE and restricts calling to the panel. Each task retains `vcf` and `tbi`.
 Inspect FILTER before using a call.
 
-This version uses an explicit panel BED. It skips BQR and microsatellite
-jitter adjustment because gwflow-hmftools-redux 0.1.0 omits those tables.
+Use an explicit panel BED. Omit both REDUX mappings to skip BQR and
+microsatellite jitter adjustment. Use matching tables for each sample.
 It does not estimate tumor-in-normal contamination. Scientific agreement
 with nf-core/oncoanalyser has not been evaluated.
 

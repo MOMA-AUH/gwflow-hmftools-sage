@@ -27,7 +27,8 @@ def _image(path):
 
 @task_template
 def sage(*, tumor: BamSample, normal: BamSample, reference: SageReference,
-         mode: str, resources: Mapping, image: str | Path | None = None) -> Task:
+         mode: str, resources: Mapping, tumor_redux: Mapping | None = None,
+         normal_redux: Mapping | None = None, image: str | Path | None = None) -> Task:
     """Call paired Illumina variants in somatic or panel-restricted germline mode."""
     if not isinstance(tumor, BamSample) or not isinstance(normal, BamSample):
         raise TypeError("tumor and normal must be BamSample instances")
@@ -53,13 +54,19 @@ def sage(*, tumor: BamSample, normal: BamSample, reference: SageReference,
     }
     vcf = f"{tumor.sample_name}.sage.{mode}.vcf.gz"
     outputs = {"vcf": vcf, "tbi": vcf + ".tbi"}
+    calibrated = tumor_redux is not None or normal_redux is not None
+    if calibrated:
+        for sample, tables in ((tumor.sample_name, tumor_redux), (normal.sample_name, normal_redux)):
+            for key, suffix in (("bqr", "tsv"), ("jitter_params", "tsv"), ("ms_table", "tsv.gz")):
+                if not isinstance(tables, Mapping) or not tables.get(key):
+                    raise ValueError(f"Missing REDUX {key} for {sample}")
+                staged[f"redux/{sample}.redux.{key}.{suffix}"] = tables[key]
     task = Task(inputs=list(staged.values()))
     target = task.target("process", inputs=task.inputs, stage_as=staged,
                          outputs=list(outputs.values()), image=_image(image), **options)
     run = ["micromamba", "run", "-p", _PREFIX]
     checks = files(__package__).joinpath("preflight.py").read_text()
     preflight = shlex.join([*run, "python", "-Ic", checks, tumor.sample_name, normal.sample_name])
-    # REDUX 0.1.0 provides neither recalibration nor microsatellite jitter tables.
     command = shlex.join([
         *run, "sage", f"-Xmx{heap}m", "-tumor", case.sample_name, "-tumor_bam", first + ".bam",
         "-reference", control.sample_name, "-reference_bam", second + ".bam",
@@ -67,7 +74,7 @@ def sage(*, tumor: BamSample, normal: BamSample, reference: SageReference,
         *(["-germline", "-panel_only"] if germline else []),
         "-ref_genome", "reference.fa", "-ref_genome_version", "38",
         "-hotspots", hotspots, "-panel_bed", "panel.bed", "-high_confidence_bed", "confidence.bed",
-        "-sequencing_type", "ILLUMINA", "-skip_bqr", "-skip_msi_jitter",
+        "-sequencing_type", "ILLUMINA", *(["-jitter_bqr_dir", "redux/"] if calibrated else ["-skip_bqr", "-skip_msi_jitter"]),
         "-threads", str(options["cores"]), "-output_vcf", "./" + vcf,
     ])
     target << f"{preflight} && {command}"

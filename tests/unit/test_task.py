@@ -14,6 +14,18 @@ def build(mode="somatic", **changes):
 
 
 class SageTests(unittest.TestCase):
+    def test_calibration_requires_paired_tables(self):
+        tumor = dict(bqr="a", jitter_params="b", ms_table="c")
+        normal = dict(bqr="d", jitter_params="e", ms_table="f")
+        for mode in ("somatic", "germline"):
+            target = build(mode, tumor_redux=tumor, normal_redux=normal).targets["process"]
+            self.assertNotIn("-skip_bqr", target.spec)
+            self.assertNotIn("-skip_msi_jitter", target.spec)
+            self.assertIn("-jitter_bqr_dir redux/", target.spec)
+            self.assertTrue(set("abcdef") <= set(target.inputs))
+        with self.assertRaisesRegex(ValueError, "ms_table"):
+            build(tumor_redux=tumor, normal_redux={"bqr": "d", "jitter_params": "e"})
+
     def test_paired_calls(self):
         for mode, first, second, count in (("somatic", "T", "N", "1"), ("germline", "N", "T", "0")):
             task = build(mode)

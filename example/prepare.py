@@ -11,11 +11,30 @@ ref = data / "reference.fa"
 ref.write_text(">chr21\n" + seq + "\n")
 subprocess.run(["samtools", "faidx", ref], check=True)
 subprocess.run(["samtools", "dict", "-o", data / "reference.dict", ref], check=True)
+# SAGE iterates over all 24 chromosomes when building the driver panel.
+# Only TEST21 is in the panel. Its single coding exon spans both SNVs.
+genes = ["GeneId,GeneName,Chromosome,Strand,GeneStart,GeneEnd,KaryotypeBand,Synonyms"]
+exons = ["GeneId,CanonicalTranscriptId,Strand,TransId,TransName,BioType,TransStart,TransEnd,"
+         "ExonRank,ExonStart,ExonEnd,ExonPhase,ExonEndPhase,CodingStart,CodingEnd"]
+for index, chrom in enumerate((*range(1, 23), "X", "Y"), 1):
+    gene = f"ENSGTEST{index}"
+    genes.append(f"{gene},TEST{chrom},{chrom},1,29001,51000,q22,")
+    exons.append(f"{gene},{index},1,{index},ENSTTEST{index},protein_coding,"
+                 "29001,51000,1,29001,51000,0,0,29001,50999")
+(data / "ensembl_gene_data.csv").write_text("\n".join(genes) + "\n")
+(data / "ensembl_trans_exon_data.csv").write_text("\n".join(exons) + "\n")
+(data / "drivers.tsv").write_text(
+    "gene\treportMissense\treportNonsense\treportSplice\treportDeletion\treportDisruption\t"
+    "reportAmplification\treportSomaticHotspot\tlikelihoodType\treportGermlineVariant\t"
+    "reportGermlineHotspot\treportGermlineDisruption\treportGermlineDeletion\t"
+    "additionalReportedTranscripts\treportPGX\n"
+    "TEST21\tTRUE\tTRUE\tTRUE\tTRUE\tTRUE\tFALSE\tTRUE\tTSG\tNONE\tNONE\tNONE\tNONE\t\tFALSE\n")
+(data / "high_confidence.bed").write_text("chr21\t29000\t51000\n")
 sites = (30100, 50100)
-alt = {p: "ACGT"[("ACGT".index(seq[p-1])+1) % 4] for p in sites}
-for name in ("panel", "confidence"):
-    (data / f"{name}.bed").write_text("chr21\t29000\t51000\n")
-for mode, p in zip(("germline", "somatic"), sites):
+# Keep the hotspots away from both variants to test gene-derived regions.
+hotspots = {"germline": 10100, "somatic": 20100}
+alt = {p: "ACGT"[("ACGT".index(seq[p-1])+1) % 4] for p in (*sites, *hotspots.values())}
+for mode, p in hotspots.items():
     (data / f"{mode}.vcf").write_text(
         "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
         f"chr21\t{p}\t.\t{seq[p-1]}\t{alt[p]}\t.\tPASS\t.\n")

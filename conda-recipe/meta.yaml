@@ -28,6 +28,7 @@ test:
     - gwflow_hmftools_sage
   commands:
     - python -c "from gwflow_hmftools_sage import BamSample, SageReference, sage"
+    - python -c "from gwflow_hmftools_sage import SageReference; assert SageReference('fa', 'fai', 'dict', high_confidence='high.bed', hotspots='hot.vcf', driver_panel='drivers.tsv', gene_data='genes.csv', trans_exon_data='exons.csv').panel is None"
     - python -c "from inspect import signature; from gwflow_hmftools_sage import sage; assert set(['tumor_redux', 'normal_redux']) <= signature(sage).parameters.keys()"
     - python -c "import json; from importlib.resources import files; json.loads(files('gwflow_hmftools_sage').joinpath('image-manifest.json').read_text())"
 

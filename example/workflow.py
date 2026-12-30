@@ -12,9 +12,12 @@ for mode in ("somatic", "germline"):
         sage(
             tumor=BamSample("Case-T", "data/Case-T.bam", "data/Case-T.bam.bai"),
             normal=BamSample("Case-N", "data/Case-N.bam", "data/Case-N.bam.bai"),
-            reference=SageReference("data/reference.fa", "data/reference.fa.fai",
-                                    "data/reference.dict", "data/panel.bed", "data/confidence.bed",
-                                    f"data/{mode}.vcf"),
+            reference=SageReference(
+                "data/reference.fa", "data/reference.fa.fai", "data/reference.dict",
+                high_confidence="data/high_confidence.bed", hotspots=f"data/{mode}.vcf",
+                driver_panel="data/drivers.tsv", gene_data="data/ensembl_gene_data.csv",
+                trans_exon_data="data/ensembl_trans_exon_data.csv",
+            ),
             mode=mode,
             tumor_redux={"bqr": "calibration/Case-T.redux.bqr.tsv",
                          "jitter_params": "calibration/Case-T.redux.jitter_params.tsv",

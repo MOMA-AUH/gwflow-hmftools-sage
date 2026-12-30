@@ -49,9 +49,17 @@ def sage(*, tumor: BamSample, normal: BamSample, reference: SageReference,
         "tumor.bam": tumor.bam, "tumor.bam.bai": tumor.bai,
         "normal.bam": normal.bam, "normal.bam.bai": normal.bai,
         "reference.fa": reference.fasta, "reference.fa.fai": reference.fai,
-        "reference.dict": reference.sequence_dict, "panel.bed": reference.panel,
-        "confidence.bed": reference.high_confidence, hotspots: reference.hotspots,
+        "reference.dict": reference.sequence_dict,
+        "high_confidence.bed": reference.high_confidence, hotspots: reference.hotspots,
     }
+    if reference.panel is not None:
+        staged["panel.bed"] = reference.panel
+        panel_args = ["-panel_bed", "panel.bed"]
+    else:
+        staged["DriverGenePanel.38.tsv"] = reference.driver_panel
+        staged["ensembl_data/ensembl_gene_data.csv"] = reference.gene_data
+        staged["ensembl_data/ensembl_trans_exon_data.csv"] = reference.trans_exon_data
+        panel_args = ["-driver_gene_panel", "DriverGenePanel.38.tsv", "-ensembl_data_dir", "ensembl_data"]
     vcf = f"{tumor.sample_name}.sage.{mode}.vcf.gz"
     outputs = {"vcf": vcf, "tbi": vcf + ".tbi"}
     calibrated = tumor_redux is not None or normal_redux is not None
@@ -73,7 +81,7 @@ def sage(*, tumor: BamSample, normal: BamSample, reference: SageReference,
         "-ref_sample_count", "0" if germline else "1",
         *(["-germline", "-panel_only"] if germline else []),
         "-ref_genome", "reference.fa", "-ref_genome_version", "38",
-        "-hotspots", hotspots, "-panel_bed", "panel.bed", "-high_confidence_bed", "confidence.bed",
+        "-hotspots", hotspots, *panel_args, "-high_confidence_bed", "high_confidence.bed",
         "-sequencing_type", "ILLUMINA", *(["-jitter_bqr_dir", "redux/"] if calibrated else ["-skip_bqr", "-skip_msi_jitter"]),
         "-threads", str(options["cores"]), "-output_vcf", "./" + vcf,
     ])

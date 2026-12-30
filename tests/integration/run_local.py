@@ -33,7 +33,7 @@ def gwflow(*args):
                           stdout=subprocess.PIPE if "--json" in args else None)
 
 
-def exercise(work):
+def exercise(work, image):
     def check(mode):
         path = work / "results" / mode / f"Case-T.sage.{mode}.vcf.gz"
         with gzip.open(path, "rt") as stream:
@@ -41,7 +41,9 @@ def exercise(work):
         expected = ["Case-N", "Case-T"] if mode == "somatic" else ["Case-T", "Case-N"]
         assert rows[0][-2:] == expected
         site = ("50100", "A", "C") if mode == "somatic" else ("30100", "G", "T")
-        assert any((r[1], r[3], r[4]) == site for r in rows[1:])
+        # A hotspot would be callable even if the driver gene failed to resolve.
+        assert any((r[1], r[3], r[4]) == site and "TIER=PANEL" in r[7].split(";")
+                   for r in rows[1:]), (mode, rows[1:])
         with gzip.open(str(path) + ".tbi", "rb") as stream:
             assert stream.read(4) == b"TBI\x01"
 
@@ -57,6 +59,12 @@ def exercise(work):
         return attempts
 
     first = run()
+    panel_sites = {}
+    for mode, position in (("somatic", 50100), ("germline", 30100)):
+        path = f"results/{mode}/Case-T.sage.{mode}.vcf.gz"
+        line = container(work, image, "tabix", path, f"chr21:{position}-{position}")
+        assert "TIER=PANEL" in line.split("\t")[7].split(";"), line
+        panel_sites[mode] = position
     for mode in MODES:
         gwflow("clean", "sage__" + mode, "--delete")
         check(mode)
@@ -72,11 +80,25 @@ def exercise(work):
     table.write_text("\n".join([rows[0], *reversed(rows[1:])]) + "\n")
     recalibrated = run()
     assert all(changed[mode] != recalibrated[mode] for mode in MODES)
-    return {"initial_attempts": first, "changed_attempts": changed, "recalibrated": recalibrated}
+    # Each file independently invalidates both modes, even with the two sites still in the panel.
+    previous = recalibrated
+    panel_attempts = {}
+    for name, old, new in (("drivers.tsv", "TEST21\tTRUE", "TEST21\tFALSE"),
+                           ("ensembl_gene_data.csv", "q22", "q23"),
+                           ("ensembl_trans_exon_data.csv", "50999", "50996")):
+        path = work / "data" / name
+        path.write_text(path.read_text().replace(old, new))
+        current = run()
+        assert all(previous[mode] != current[mode] for mode in MODES), name
+        panel_attempts[name] = current
+        previous = current
+    return {"initial_attempts": first, "changed_attempts": changed, "recalibrated": recalibrated,
+            "indexed_TEST21_panel_sites": panel_sites, "panel_attempts": panel_attempts}
 
 
 def setup(work, image):
     container(work, image, "python", "-Ic", (ROOT / "example/prepare.py").read_text())
+    assert {path.name for path in (work / "data").glob("*.bed*")} == {"high_confidence.bed"}
     shutil.copytree(ROOT / "example/calibration", work / "calibration")
     for name in ("workflow.py", "profile.toml"):
         shutil.copy(ROOT / "example" / name, work)
@@ -133,7 +155,7 @@ def main():
                 if worker.poll() is not None or time.monotonic() > deadline:
                     raise RuntimeError(f"Local worker startup failed. See {work / 'workers.log'}")
                 time.sleep(0.1)
-            evidence.update(exercise(work))
+            evidence.update(exercise(work, image))
             if evidence["image_registry_ref"]:
                 cached, = cache.glob("*.sif")
                 with cached.open("rb") as stream:
